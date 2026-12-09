@@ -213,8 +213,12 @@ jobs:
           # Apply mandatory ad-hoc code signature for Apple Silicon
           codesign --force --deep --sign - Emacs.app
 
+          # Stage inside a parent directory so the outer Emacs.app folder is preserved in the zip
+          mkdir -p dist
+          mv Emacs.app dist/
+
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: Emacs-Apple-Silicon-${{ github.event.inputs.version }}
           path: emacs/nextstep/Emacs.app
