@@ -43,6 +43,8 @@ jobs:
       - name: Configure and compile Emacs
         working-directory: emacs
         env:
+          CC: "/usr/bin/clang"
+          OBJC: "/usr/bin/clang"
           CFLAGS: "-O2"
           CPPFLAGS: "-I/opt/homebrew/include"
           LDFLAGS: "-L/opt/homebrew/lib"
