@@ -25,7 +25,7 @@ jobs:
           brew update
           # autoconf and automake are omitted since release tarballs include configure
           brew install texinfo pkg-config gnutls \
-            tree-sitter librsvg dylibbundler
+            tree-sitter dylibbundler
 
       - name: Download and extract Emacs source tarball
         env:
