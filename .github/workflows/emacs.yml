@@ -1,5 +1,7 @@
 name: Build Emacs
 
+run-name: Build Emacs ${{ inputs.version }}
+
 on:
   workflow_dispatch:
     inputs:
@@ -25,7 +27,7 @@ jobs:
           brew update
           # autoconf and automake are omitted since release tarballs include configure
           brew install texinfo pkg-config gnutls \
-            tree-sitter dylibbundler
+            tree-sitter librsvg
 
       - name: Download and extract Emacs source tarball
         env:
@@ -54,50 +56,167 @@ jobs:
 
           # Release tarballs already contain a pre-generated configure script
           ./configure \
-            --with-tree-sitter
+            --with-tree-sitter \
+            --with-rsvg
 
           make -j$(sysctl -n hw.ncpu)
           make install
 
-      - name: Bundle dylibs, sign, and archive
+      - name: Bundle dylibs, verify, sign, and archive
         working-directory: emacs/nextstep
         run: |
-          # 1. Bundle dynamic libraries for the main Emacs binary
-          dylibbundler -od -of -b \
-            -x Emacs.app/Contents/MacOS/Emacs \
-            -d Emacs.app/Contents/MacOS/lib \
-            -p @executable_path/lib/
+          python3 - <<'EOF'
+          import os
+          import shutil
+          import subprocess
+          import sys
+          from collections import deque
 
-          # 2. Bundle dynamic libraries for AOT native-compiled (.eln) files
-          find Emacs.app -name "*.eln" -exec dylibbundler -od -of -b \
-            -x {} \
-            -d Emacs.app/Contents/MacOS/lib \
-            -p @executable_path/lib/ \;
+          app_macos = os.path.abspath("Emacs.app/Contents/MacOS")
+          lib_dir = os.path.join(app_macos, "lib")
+          os.makedirs(lib_dir, exist_ok=True)
 
-          # 3. Bundle dynamic libraries for auxiliary binaries (e.g., emacsclient)
-          for bin in Emacs.app/Contents/MacOS/bin/*; do
-            if file "$bin" | grep -q "Mach-O"; then
-              dylibbundler -od -of -b \
-                -x "$bin" \
-                -d Emacs.app/Contents/MacOS/lib \
-                -p @executable_path/../lib/
-            fi
-          done
+          # Fallback search paths for @rpath resolution
+          brew_prefix = subprocess.check_output(["brew", "--prefix"], text=True).strip()
+          libgccjit_prefix = subprocess.check_output(["brew", "--prefix", "libgccjit"], text=True).strip()
+          fallback_dirs = [
+              os.path.join(brew_prefix, "lib"),
+              os.path.join(libgccjit_prefix, "lib", "gcc", "current"),
+          ]
 
-          # 4. Ensure bundled libraries are writable before code signing
-          chmod -R u+w Emacs.app/Contents/MacOS/lib
+          def is_macho(path):
+              if os.path.islink(path) or not os.path.isfile(path):
+                  return False
+              out = subprocess.check_output(["file", "-b", path], text=True)
+              return "Mach-O" in out
 
-          # 5. Apply mandatory ad-hoc code signature for Apple Silicon
+          def get_deps(macho_path):
+              out = subprocess.check_output(["otool", "-L", macho_path], text=True)
+              deps = []
+              for line in out.splitlines()[1:]:
+                  dep = line.strip().split(" (")[0]
+                  if dep.startswith("/usr/lib/") or dep.startswith("/System/Library/"):
+                      continue
+                  deps.append(dep)
+              return deps
+
+          def get_rpaths(macho_path):
+              out = subprocess.check_output(["otool", "-l", macho_path], text=True)
+              rpaths = []
+              lines = out.splitlines()
+              for i, line in enumerate(lines):
+                  if line.strip() == "cmd LC_RPATH":
+                      for j in range(i + 1, min(i + 6, len(lines))):
+                          s = lines[j].strip()
+                          if s.startswith("path "):
+                              rpaths.append(s[5:].split(" (offset")[0])
+                              break
+              return rpaths
+
+          def resolve_dep(dep, parent_path):
+              basename = os.path.basename(dep)
+              candidates = []
+              if dep.startswith("/"):
+                  candidates.append(dep)
+              elif dep.startswith("@loader_path/"):
+                  candidates.append(os.path.join(os.path.dirname(parent_path), dep[len("@loader_path/"):]))
+              elif dep.startswith("@executable_path/"):
+                  candidates.append(os.path.join(app_macos, dep[len("@executable_path/"):]))
+              elif dep.startswith("@rpath/"):
+                  rel = dep[len("@rpath/"):]
+                  for rp in get_rpaths(parent_path):
+                      rp_exp = rp.replace("@loader_path", os.path.dirname(parent_path)).replace("@executable_path", app_macos)
+                      candidates.append(os.path.join(rp_exp, rel))
+              for d in fallback_dirs:
+                  candidates.append(os.path.join(d, basename))
+
+              for c in candidates:
+                  if os.path.exists(c):
+                      return os.path.realpath(c)
+              return None
+
+          # Collect all initial Mach-O binaries inside Emacs.app
+          queue = deque()
+          processed_binaries = set()
+          bundled_libs = {}
+
+          main_exe = os.path.join(app_macos, "Emacs")
+          queue.append((main_exe, "@executable_path/lib"))
+
+          bin_dir = os.path.join(app_macos, "bin")
+          if os.path.isdir(bin_dir):
+              for f in os.listdir(bin_dir):
+                  p = os.path.join(bin_dir, f)
+                  if is_macho(p):
+                      queue.append((p, "@executable_path/../lib"))
+
+          for root, _, files in os.walk("Emacs.app"):
+              for f in files:
+                  if f.endswith((".eln", ".so")):
+                      p = os.path.abspath(os.path.join(root, f))
+                      if is_macho(p):
+                          queue.append((p, "@executable_path/lib"))
+
+          # Recursively copy dylibs and rewrite Mach-O load commands
+          while queue:
+              target_path, rel_prefix = queue.popleft()
+              if target_path in processed_binaries:
+                  continue
+              processed_binaries.add(target_path)
+
+              deps = get_deps(target_path)
+              for dep in deps:
+                  dep_name = os.path.basename(dep)
+                  if dep_name == os.path.basename(target_path) and target_path.startswith(lib_dir):
+                      continue
+                  if dep_name not in bundled_libs:
+                      real_src = resolve_dep(dep, target_path)
+                      if not real_src:
+                          print(f"ERROR: Could not resolve {dep} referenced by {target_path}")
+                          sys.exit(1)
+                      dest_lib = os.path.join(lib_dir, dep_name)
+                      shutil.copy2(real_src, dest_lib)
+                      os.chmod(dest_lib, 0o755)
+                      subprocess.check_call(["install_name_tool", "-id", f"@loader_path/{dep_name}", dest_lib])
+                      bundled_libs[dep_name] = dest_lib
+                      queue.append((dest_lib, "@loader_path"))
+
+                  new_ref = f"{rel_prefix}/{dep_name}"
+                  if dep != new_ref:
+                      subprocess.check_call(["install_name_tool", "-change", dep, new_ref, target_path])
+
+          # Strictly verify all Mach-O binaries and bundled dylibs
+          errors = []
+          for target_path in processed_binaries:
+              for dep in get_deps(target_path):
+                  if "/opt/homebrew" in dep or "/usr/local" in dep:
+                      errors.append(f"External path leak: {target_path} -> {dep}")
+                  elif dep.startswith("@executable_path/"):
+                      resolved = os.path.normpath(os.path.join(app_macos, dep[len("@executable_path/"):]))
+                      if not os.path.exists(resolved):
+                          errors.append(f"Missing target: {target_path} -> {dep} ({resolved})")
+                  elif dep.startswith("@loader_path/"):
+                      resolved = os.path.normpath(os.path.join(os.path.dirname(target_path), dep[len("@loader_path/"):]))
+                      if not os.path.exists(resolved):
+                          errors.append(f"Missing target: {target_path} -> {dep} ({resolved})")
+                  elif dep.startswith("@rpath/"):
+                      errors.append(f"Unresolved @rpath: {target_path} -> {dep}")
+
+          if errors:
+              for e in errors:
+                  print("ERROR:", e)
+              sys.exit(1)
+
+          print(f"Success: bundled {len(bundled_libs)} dylibs and verified {len(processed_binaries)} Mach-O files.")
+          EOF
+
+          # Apply mandatory ad-hoc code signature for Apple Silicon
           codesign --force --deep --sign - Emacs.app
-
-          # 6. Verify no external /opt/homebrew links remain in the main binary
-          otool -L Emacs.app/Contents/MacOS/Emacs
-
-          # 7. Package the standalone application bundle
-          tar -czf "Emacs-${{ github.event.inputs.version }}-arm64-standalone.tar.gz" Emacs.app
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: Emacs-Apple-Silicon-${{ github.event.inputs.version }}
-          path: emacs/nextstep/Emacs-*-arm64-standalone.tar.gz
+          path: emacs/nextstep/Emacs.app
+          include-hidden-files: true
+          if-no-files-found: error
