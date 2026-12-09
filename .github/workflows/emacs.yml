@@ -221,6 +221,6 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: Emacs-Apple-Silicon-${{ github.event.inputs.version }}
-          path: emacs/nextstep/Emacs.app
+          path: emacs/nextstep/dist
           include-hidden-files: true
           if-no-files-found: error
