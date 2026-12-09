@@ -26,7 +26,7 @@ jobs:
         run: |
           brew update
           # autoconf and automake are omitted since release tarballs include configure
-          brew install texinfo pkg-config gnutls \
+          brew install texinfo pkg-config zlib gnutls \
             tree-sitter librsvg
 
       - name: Download and extract Emacs source tarball
