@@ -78,10 +78,8 @@ jobs:
 
           # Fallback search paths for @rpath resolution
           brew_prefix = subprocess.check_output(["brew", "--prefix"], text=True).strip()
-          libgccjit_prefix = subprocess.check_output(["brew", "--prefix", "libgccjit"], text=True).strip()
           fallback_dirs = [
               os.path.join(brew_prefix, "lib"),
-              os.path.join(libgccjit_prefix, "lib", "gcc", "current"),
           ]
 
           def is_macho(path):
@@ -209,6 +207,10 @@ jobs:
 
           print(f"Success: bundled {len(bundled_libs)} dylibs and verified {len(processed_binaries)} Mach-O files.")
           EOF
+
+          # Replace default icon with a modern macOS squircle icon before signing
+          curl -fsSL "https://github.com/d12frosted/homebrew-emacs-plus/raw/refs/heads/master/community/icons/liquid-glass/icon.icns" \
+            -o Emacs.app/Contents/Resources/Emacs.icns
 
           # Apply mandatory ad-hoc code signature for Apple Silicon
           codesign --force --deep --sign - Emacs.app
