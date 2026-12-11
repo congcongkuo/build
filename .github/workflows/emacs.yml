@@ -209,7 +209,7 @@ jobs:
           EOF
 
           # Replace default icon with a modern macOS squircle icon before signing
-          curl -fsSL "https://github.com/d12frosted/homebrew-emacs-plus/raw/refs/heads/master/community/icons/liquid-glass/icon.icns" \
+          curl -fsSL "https://github.com/jimeh/emacs-liquid-glass-icons/releases/download/v1.1.0/EmacsLG1-Default.icns" \
             -o Emacs.app/Contents/Resources/Emacs.icns
 
           # Apply mandatory ad-hoc code signature for Apple Silicon
