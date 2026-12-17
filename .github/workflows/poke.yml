@@ -1,4 +1,4 @@
-name: Build GNU Poke macOS app bundles
+name: Build macOS app bundles
 
 on:
   workflow_dispatch:
@@ -211,25 +211,38 @@ jobs:
               if directory.exists():
                   for path in directory.rglob("*"):
                       if path.is_file() and is_macho(path):
-                          queue.append(path)
+                          canonical = path.resolve()
+                          queue.append(canonical)
                           try:
                               relative = path.relative_to(app)
                               installed = prefix / relative
                               if installed.exists():
-                                  origins[str(path)] = installed
+                                  origins.setdefault(str(canonical), installed.resolve())
                           except ValueError:
                               pass
 
+          # Track canonical paths rather than inode numbers. install_name_tool
+          # may replace a Mach-O file and thereby change its inode; inode-based
+          # tracking can revisit cyclic dylib dependencies indefinitely.
           seen = set()
           while queue:
-              path = queue.pop(0)
+              path = queue.pop(0).resolve()
               if not path.exists() or not is_macho(path):
                   continue
-              stat = path.stat()
-              identity = (stat.st_dev, stat.st_ino)
+              identity = str(path)
               if identity in seen:
                   continue
               seen.add(identity)
+
+              # Homebrew bottles can arrive signed. Remove that signature once
+              # before changing load commands, then ad-hoc sign every Mach-O
+              # after all dependency rewriting has finished.
+              subprocess.run(
+                  ["codesign", "--remove-signature", str(path)],
+                  stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL,
+                  check=False,
+              )
 
               in_lib = under(path, libdir)
               if in_lib:
@@ -292,10 +305,10 @@ jobs:
                       libdir.mkdir(parents=True, exist_ok=True)
                       if not destination.exists():
                           shutil.copy2(source.resolve(), destination)
-                      origins[str(destination)] = source
+                      origins[str(destination.resolve())] = source.resolve()
                       source = destination
 
-                  queue.append(source)
+                  queue.append(source.resolve())
                   relative_reference = (
                       f"@loader_path/{name}" if in_lib
                       else f"@loader_path/../lib/{name}"
