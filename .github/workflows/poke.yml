@@ -1,4 +1,4 @@
-name: Build macOS app bundles
+name: Build GNU Poke macOS app bundles
 
 on:
   workflow_dispatch:
